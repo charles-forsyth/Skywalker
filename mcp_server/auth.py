@@ -539,7 +539,11 @@ def _page(
         headers={
             "Cache-Control": "no-store",
             "X-Frame-Options": "DENY",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'",
+            "Content-Security-Policy": (
+                "default-src 'none'; style-src 'unsafe-inline'; "
+                "form-action 'self' https://accounts.google.com http://127.0.0.1:* http://localhost:*; "
+                "base-uri 'none'"
+            ),
         },
     )
 
