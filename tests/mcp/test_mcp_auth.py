@@ -1583,3 +1583,26 @@ disabled_clients:
         for ln in lines
     )
     assert lines[-1]["decision"] == "denied" and lines[-1]["reason"] == "rate_limited"
+
+
+def test_authorize_csp_allows_google_form_redirect(env: dict[str, Any]) -> None:
+    """CSP form-action must include accounts.google.com so browsers follow the POST /authorize 302."""
+    c: TestClient = env["client"]
+    cid = register(c)
+    _, ch = pkce()
+    r = c.get(
+        "/authorize",
+        params={
+            "client_id": cid,
+            "redirect_uri": REDIRECT,
+            "response_type": "code",
+            "code_challenge": ch,
+            "code_challenge_method": "S256",
+            "state": "csp1",
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code == 200
+    csp = r.headers.get("content-security-policy", "")
+    assert "default-src 'none'" in csp
+    assert "form-action 'self' https://accounts.google.com" in csp
