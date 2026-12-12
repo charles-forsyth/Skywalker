@@ -321,9 +321,9 @@ MUTATIONS = [
     ),
     (
         "mcp_server/auth.py",
-        "if (gid and self._grant_revoked(gid)) or (",
-        "if False or (",
-        "revoked grant cannot refresh",
+        '            self.store.delete("consent", consent_id)\n            return PlainTextResponse(\n                "invalid consent session; start again", status_code=403\n            )',
+        '            return PlainTextResponse(\n                "invalid consent session; start again", status_code=403\n            )',
+        "failed CSRF deletes consent so it cannot be replayed",
     ),
     (
         "mcp_server/auth.py",
