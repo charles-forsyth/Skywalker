@@ -670,6 +670,7 @@ class AuthServer:
         email: str,
         grant_id: str | None = None,
         grant_start: float | None = None,
+        existing_refresh: str | None = None,
     ) -> JSONResponse:
         now = time.time()
         gid = grant_id or secrets.token_urlsafe(24)
@@ -678,7 +679,7 @@ class AuthServer:
         access_exp = min(now + ACCESS_TOKEN_TTL, max_exp)
         refresh_exp = min(now + REFRESH_TOKEN_TTL, max_exp)
         at = "swa_" + secrets.token_urlsafe(32)
-        rt = "swr_" + secrets.token_urlsafe(32)
+        rt = existing_refresh or ("swr_" + secrets.token_urlsafe(32))
         access = {
             "email": email,
             "client_id": client_id,
@@ -1224,7 +1225,7 @@ sees your Google password.</p>
         except Exception:
             return PlainTextResponse("form body required", status_code=400)
         consent_id = str(form.get("consent", ""))
-        rec = self.store.pop("consent", consent_id) if consent_id else None
+        rec = self.store.get("consent", consent_id) if consent_id else None
         if rec is None:
             return PlainTextResponse(
                 "invalid or expired consent; start again", status_code=400
@@ -1238,16 +1239,31 @@ sees your Google password.</p>
             or not secrets.compare_digest(cookie_csrf, want_csrf)
             or not secrets.compare_digest(form_csrf, want_csrf)
         ):
+            self.store.delete("consent", consent_id)
             return PlainTextResponse(
                 "invalid consent session; start again", status_code=403
             )
         client = self.lookup_client(str(rec.get("client_id", "")))
         if client is None:
+            self.store.delete("consent", consent_id)
             return PlainTextResponse(
                 "unknown client_id; register again", status_code=400
             )
-        pending = {k: v for k, v in rec.items() if k != "csrf"}
-        google_url = self._google_url(request, pending, consent=False)
+        pending = {k: v for k, v in rec.items() if k not in ("csrf", "google_url")}
+        google_url = str(rec.get("google_url") or "")
+        if not google_url:
+            google_url = self._google_url(request, pending, consent=False)
+            # Keep the verified consent briefly so a browser double-submit or retry
+            # before receiving the redirect gets the same Google URL instead of 400.
+            self.store.put(
+                "consent",
+                consent_id,
+                {
+                    **rec,
+                    "google_url": google_url,
+                    "expires": min(float(rec.get("expires", 0)), time.time() + 60),
+                },
+            )
         resp = RedirectResponse(google_url, 302)
         secure = base.startswith("https://")
         resp.delete_cookie(CONSENT_CSRF_COOKIE, path="/authorize")
@@ -1438,14 +1454,6 @@ sees your Google password.</p>
             with self._refresh_lock:
                 rec = self.store.get("refresh", _hash(rt))
                 if rec is None:
-                    used = self.store.get("refreshused", _hash(rt))
-                    if used is not None:
-                        self._revoke_grant(
-                            str(used.get("grant_id") or ""),
-                            str(used.get("email") or ""),
-                            str(used.get("client_id") or ""),
-                            reason="refresh_reuse",
-                        )
                     return _oauth_error(
                         "invalid_grant", "refresh token unknown or expired"
                     )
@@ -1468,46 +1476,39 @@ sees your Google password.</p>
                 secret_err = self._check_secret(rec["client_id"], client_secret)
                 if secret_err:
                     return secret_err
-                if self.store.pop("refresh", _hash(rt)) is None:  # rotate; lost race
-                    return _oauth_error("invalid_grant", "refresh token already used")
-                if gid:
-                    self.store.put(
-                        "refreshused",
-                        _hash(rt),
-                        {
-                            "email": rec["email"],
-                            "client_id": rec["client_id"],
-                            "grant_id": gid,
-                            "expires": max(
-                                float(rec["expires"]), now + REFRESH_TOKEN_TTL
-                            ),
-                        },
+                email, cid = rec["email"], rec["client_id"]
+                if self.users.lookup(email) is None:
+                    self.store.delete("refresh", _hash(rt))
+                    audit(
+                        "refresh",
+                        email=email,
+                        client=cid,
+                        decision="denied",
+                        reason="not_on_list",
                     )
-            email, cid = rec["email"], rec["client_id"]
-            if self.users.lookup(email) is None:
-                audit(
-                    "refresh",
-                    email=email,
-                    client=cid,
-                    decision="denied",
-                    reason="not_on_list",
+                    return _oauth_error("invalid_grant", "user is no longer allowed")
+                if self.lookup_client(cid) is None:
+                    self.store.delete("refresh", _hash(rt))
+                    audit(
+                        "refresh",
+                        email=email,
+                        client=cid,
+                        decision="denied",
+                        reason="client_not_allowed",
+                    )
+                    return _oauth_error("invalid_grant", "client is not allowed")
+                # Persistent Linking (Google MCP OAuth 2.1 guide): return the same
+                # refresh token and extend its sliding expiry (capped by GRANT_MAX_AGE)
+                # so sleeping laptops and retries never lose their sign-in.
+                return self._issue(
+                    cid,
+                    email,
+                    grant_id=gid or None,
+                    grant_start=float(gstart)
+                    if isinstance(gstart, (int, float))
+                    else now,
+                    existing_refresh=rt,
                 )
-                return _oauth_error("invalid_grant", "user is no longer allowed")
-            if self.lookup_client(cid) is None:
-                audit(
-                    "refresh",
-                    email=email,
-                    client=cid,
-                    decision="denied",
-                    reason="client_not_allowed",
-                )
-                return _oauth_error("invalid_grant", "client is not allowed")
-            return self._issue(
-                cid,
-                email,
-                grant_id=gid or None,
-                grant_start=float(gstart) if isinstance(gstart, (int, float)) else now,
-            )
 
         return _oauth_error(
             "unsupported_grant_type", "authorization_code or refresh_token"
