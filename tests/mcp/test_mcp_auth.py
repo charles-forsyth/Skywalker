@@ -891,7 +891,9 @@ def test_refresh_persistent_linking_and_revoke_kills_grant_family(
     )
 
     # Explicit /revoke kills the whole g1 grant family.
-    assert c.post("/revoke", data={"token": g1_retry["access_token"]}).status_code == 200
+    assert (
+        c.post("/revoke", data={"token": g1_retry["access_token"]}).status_code == 200
+    )
     assert (
         c.get(
             "/whoami", headers={"Authorization": f"Bearer {g1_next['access_token']}"}
