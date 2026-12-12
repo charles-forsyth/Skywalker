@@ -239,7 +239,7 @@ def test_no_or_bad_token_gets_401(env: dict[str, Any]) -> None:
     assert c.post("/signout").status_code == 401
 
 
-def test_refresh_rotates_and_is_bound_to_its_client(env: dict[str, Any]) -> None:
+def test_refresh_persistent_linking_is_bound_to_its_client(env: dict[str, Any]) -> None:
     tok = sign_in(env, "forsythc@ucr.edu")
     c = env["client"]
     other = register(c)
@@ -259,7 +259,11 @@ def test_refresh_rotates_and_is_bound_to_its_client(env: dict[str, Any]) -> None
     }
     r1 = c.post("/token", data=data)
     assert r1.status_code == 200
-    assert c.post("/token", data=data).status_code == 400
+    assert r1.json()["refresh_token"] == tok["refresh_token"]
+    r2 = c.post("/token", data=data)
+    assert r2.status_code == 200
+    assert r2.json()["refresh_token"] == tok["refresh_token"]
+    assert r2.json()["access_token"] != r1.json()["access_token"]
 
 
 def test_authorize_never_redirects_to_unregistered_uri(env: dict[str, Any]) -> None:
@@ -841,11 +845,13 @@ def test_browser_landing_page_at_root_and_programmatic_root_unchanged(
     assert 'href="https://atrium.example.edu/"' in html_atrium.text
 
 
-def test_refresh_replay_revokes_entire_grant_family(env: dict[str, Any]) -> None:
+def test_refresh_persistent_linking_and_revoke_kills_grant_family(
+    env: dict[str, Any],
+) -> None:
     c = env["client"]
     g1 = sign_in(env, "staffer@ucr.edu")
     g2 = sign_in(env, "staffer@ucr.edu")
-    # Rotate g1 once -> (at2, rt2)
+    # Refresh g1 -> Persistent Linking returns same refresh_token + fresh access_token.
     rot = c.post(
         "/token",
         data={
@@ -856,6 +862,8 @@ def test_refresh_replay_revokes_entire_grant_family(env: dict[str, Any]) -> None
     )
     assert rot.status_code == 200
     g1_next = rot.json()
+    assert g1_next["refresh_token"] == g1["refresh_token"]
+    assert g1_next["access_token"] != g1["access_token"]
     assert (
         c.get(
             "/whoami", headers={"Authorization": f"Bearer {g1_next['access_token']}"}
@@ -863,8 +871,8 @@ def test_refresh_replay_revokes_entire_grant_family(env: dict[str, Any]) -> None
         == 200
     )
 
-    # Replaying the already-used g1["refresh_token"] kills the whole g1 grant family!
-    replay = c.post(
+    # Retrying with the same refresh_token (laptop sleep / dropped response) succeeds.
+    retry = c.post(
         "/token",
         data={
             "grant_type": "refresh_token",
@@ -872,7 +880,20 @@ def test_refresh_replay_revokes_entire_grant_family(env: dict[str, Any]) -> None
             "client_id": g1["client_id"],
         },
     )
-    assert replay.status_code == 400
+    assert retry.status_code == 200
+    g1_retry = retry.json()
+    assert g1_retry["refresh_token"] == g1["refresh_token"]
+    assert (
+        c.get(
+            "/whoami", headers={"Authorization": f"Bearer {g1_retry['access_token']}"}
+        ).status_code
+        == 200
+    )
+
+    # Explicit /revoke kills the whole g1 grant family.
+    assert (
+        c.post("/revoke", data={"token": g1_retry["access_token"]}).status_code == 200
+    )
     assert (
         c.get(
             "/whoami", headers={"Authorization": f"Bearer {g1_next['access_token']}"}
@@ -884,7 +905,7 @@ def test_refresh_replay_revokes_entire_grant_family(env: dict[str, Any]) -> None
             "/token",
             data={
                 "grant_type": "refresh_token",
-                "refresh_token": g1_next["refresh_token"],
+                "refresh_token": g1["refresh_token"],
                 "client_id": g1["client_id"],
             },
         ).status_code
@@ -897,6 +918,47 @@ def test_refresh_replay_revokes_entire_grant_family(env: dict[str, Any]) -> None
         ).status_code
         == 200
     )
+
+
+def test_consent_valid_csrf_double_submit_is_idempotent(env: dict[str, Any]) -> None:
+    import re
+
+    c = env["client"]
+    cid = register(c)
+    _, challenge = pkce()
+    r = c.get(
+        "/authorize",
+        params={
+            "client_id": cid,
+            "redirect_uri": REDIRECT,
+            "response_type": "code",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code == 200
+    consent = re.search(r'name="consent"\s+value="([^"]+)"', r.text).group(1)  # type: ignore[union-attr]
+    csrf = re.search(r'name="csrf"\s+value="([^"]+)"', r.text).group(1)  # type: ignore[union-attr]
+    csrf_cookie = r.cookies.get("skywalker_mcp_csrf")
+    assert csrf_cookie == csrf
+    # First valid POST succeeds with 302 to Google.
+    r1 = c.post(
+        "/authorize",
+        data={"consent": consent, "csrf": csrf},
+        cookies={"skywalker_mcp_csrf": csrf_cookie},
+        follow_redirects=False,
+    )
+    assert r1.status_code == 302
+    # A browser double-submit carrying the same valid CSRF cookie gets the same 302 (not 400).
+    r2 = c.post(
+        "/authorize",
+        data={"consent": consent, "csrf": csrf},
+        cookies={"skywalker_mcp_csrf": csrf_cookie},
+        follow_redirects=False,
+    )
+    assert r2.status_code == 302
+    assert r2.headers["location"] == r1.headers["location"]
 
 
 def test_revoke_access_token_revokes_refresh_token_too(env: dict[str, Any]) -> None:

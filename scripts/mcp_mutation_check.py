@@ -255,9 +255,9 @@ MUTATIONS = [
     ),
     (
         "mcp_server/auth.py",
-        '                if self.store.pop("refresh", _hash(rt)) is None:',
-        '                if self.store.get("refresh", _hash(rt)) is None:',
-        "refresh rotation",
+        '        rt = existing_refresh or ("swr_" + secrets.token_urlsafe(32))',
+        '        rt = "swr_" + secrets.token_urlsafe(32)',
+        "persistent linking preserves refresh token",
     ),
     (
         "mcp_server/auth.py",
@@ -321,9 +321,9 @@ MUTATIONS = [
     ),
     (
         "mcp_server/auth.py",
-        '                    used = self.store.get("refreshused", _hash(rt))\n                    if used is not None:',
-        '                    used = self.store.get("refreshused", _hash(rt))\n                    if False:',
-        "refresh replay revokes grant family",
+        '            self.store.delete("consent", consent_id)\n            return PlainTextResponse(\n                "invalid consent session; start again", status_code=403\n            )',
+        '            return PlainTextResponse(\n                "invalid consent session; start again", status_code=403\n            )',
+        "failed CSRF deletes consent so it cannot be replayed",
     ),
     (
         "mcp_server/auth.py",
