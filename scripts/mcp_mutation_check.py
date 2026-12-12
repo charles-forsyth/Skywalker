@@ -255,9 +255,9 @@ MUTATIONS = [
     ),
     (
         "mcp_server/auth.py",
-        '                if self.store.pop("refresh", _hash(rt)) is None:',
-        '                if self.store.get("refresh", _hash(rt)) is None:',
-        "refresh rotation",
+        '        rt = existing_refresh or ("swr_" + secrets.token_urlsafe(32))',
+        '        rt = "swr_" + secrets.token_urlsafe(32)',
+        "persistent linking preserves refresh token",
     ),
     (
         "mcp_server/auth.py",
@@ -321,9 +321,9 @@ MUTATIONS = [
     ),
     (
         "mcp_server/auth.py",
-        '                    used = self.store.get("refreshused", _hash(rt))\n                    if used is not None:',
-        '                    used = self.store.get("refreshused", _hash(rt))\n                    if False:',
-        "refresh replay revokes grant family",
+        "if (gid and self._grant_revoked(gid)) or (",
+        "if False or (",
+        "revoked grant cannot refresh",
     ),
     (
         "mcp_server/auth.py",
